@@ -327,7 +327,7 @@ let rUid=0;
 const mkRow=()=>({uid:rUid++,eid:"",aitem:"",matriz:"",mat1:"",cant:1,bonif:0,tec:""});
 
 function nextPRNumero(){
-  var hoy=new Date().toISOString().slice(0,10);
+  var hoy=hoyLocal();
   // El consecutivo es GLOBAL (nunca se reinicia, ni por día ni por año)
   var max=0;
   APP.docs.forEach(function(d){
@@ -361,6 +361,8 @@ const fmtDate=d=>d?new Date(d+'T12:00').toLocaleDateString('es-AR',{day:'2-digit
 const fmtDT=d=>{const dt=new Date(d);return dt.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'})+' '+dt.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'});};
 // --- Fin definiciones base recuperadas ---
 
+// Fecha de hoy en hora local (YYYY-MM-DD). toISOString() usa UTC y después de las 21:00 (AR) daría el día siguiente.
+function hoyLocal(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 const getE=id=>id?EN_ALL.find(e=>e.id===Number(id)):null;
 // Precio OGM vigente según TablaConfiguracion (base + (n-1)*adicional). eid 1000=cualitativo, 1001=cuantitativo.
 function gmPrecioVigente(r){
@@ -1431,6 +1433,7 @@ function confirmarEnvio(){
   if(!quien){alert('Ingresá tu nombre para registrar el envío.');return;}
   var doc=APP.docs.find(function(d){return d.id===_envioDocId;});
   if(!doc)return;
+  if(!doc.validoHasta){alert('No se puede registrar el envío: falta completar "Válido hasta".\nAbrí el documento, completalo y guardalo.');return;}
   doc.estado='enviado';
   doc.enviadoPor=quien;
   doc.enviadoNota=nota;
@@ -1834,8 +1837,14 @@ function renderList(){
           // Agrupar por número de documento (así se apilan también los importados con ids sin relación entre sí)
           var grupos={};
           var orden=[];
+          // Si dos documentos vigentes distintos comparten número y versión, no son versiones entre sí: se separan por id
+          var _cnt={};
+          filteredSorted.forEach(function(d){if(!d.historico&&d.numero){var k=d.numero+'|'+(d.version||0);_cnt[k]=(_cnt[k]||0)+1;}});
+          var _dup={};
+          Object.keys(_cnt).forEach(function(k){if(_cnt[k]>1)_dup[k.split('|')[0]]=true;});
           filteredSorted.forEach(function(doc){
             var base=doc.numero||doc.id.replace(/_h\d+$/,'');
+            if(doc.numero&&_dup[doc.numero])base=doc.numero+'|'+doc.id.replace(/_h\d+$/,'');
             if(!grupos[base]){grupos[base]=[];orden.push(base);}
             grupos[base].push(doc);
           });
@@ -2544,6 +2553,32 @@ function mostrarErrores(errores, titulo){
   return true;
 }
 
+// Verifica en SharePoint que el número no lo use otro documento (dos personas pueden haber recibido el mismo consecutivo).
+// Si está repetido, reasigna el siguiente consecutivo libre.
+async function asegurarNumeroUnico(f){
+  if(!f||!f.numero) return;
+  try{
+    var resp=await graphFetch(`${BASE}/tables('TablaPresupuestos')/rows`);
+    var rows=resp.value||[];
+    var baseId=String(f.id).replace(/_h\d+$/,'');
+    // Solo se controla en el primer guardado: si el documento ya existe en SharePoint, conserva su número
+    if(rows.some(function(r){return String(r.values[0][0]).replace(/_h\d+$/,'')===baseId;})) return;
+    var conflicto=rows.some(function(r){
+      var id=String(r.values[0][0]);
+      return id.replace(/_h\d+$/,'')!==baseId && String(r.values[0][1])===f.numero;
+    });
+    if(!conflicto) return;
+    var prefijo=f.tipo==='RPOC'?'RPOC':'PR';
+    var re=new RegExp('^'+prefijo+' \\d{4}-\\d{2}-\\d{2}-(\\d+)');
+    var max=0;
+    rows.forEach(function(r){var m=String(r.values[0][1]||'').match(re); if(m){var n=parseInt(m[1],10); if(n>max)max=n;}});
+    (APP.docs||[]).forEach(function(d){var m=String(d.numero||'').match(re); if(m&&d.tipo===f.tipo){var n=parseInt(m[1],10); if(n>max)max=n;}});
+    var numeroViejo=f.numero;
+    f.numero=prefijo+' '+hoyLocal()+'-'+String(max+1).padStart(4,'0');
+    alert('El número '+numeroViejo+' ya estaba usado por otro documento.\nSe asignó el número '+f.numero+'.');
+  }catch(e){ console.error('No se pudo verificar la unicidad del número:',e); }
+}
+
 async function saveDoc(){
   var tieneFueraLeo=(APP.form.rows||[]).some(function(r){return r.fueraLeo;});
   var eraRpoc=APP.form.tipo==='RPOC';
@@ -2561,6 +2596,11 @@ async function saveDoc(){
     }
   }
 
+  // ── "Válido hasta" obligatorio en cualquier documento que ya no sea borrador ──
+  if(['finalizado','aprobado','enviado','en_revision_adm','en_revision_sgi'].indexOf(APP.form.estado)!==-1 && !APP.form.validoHasta){
+    alert('No se puede guardar: "Válido hasta" es obligatorio en un documento '+((RPOC_ESTADOS[APP.form.estado]||{}).l||APP.form.estado).toLowerCase()+'.\nCompletalo o volvé el documento a borrador.');
+    return;
+  }
   // ── Estado al guardar ──
   var estadoActual=APP.form.estado||'borrador';
   var esAprobadoOEnviado=(estadoActual==='aprobado'||estadoActual==='enviado');
@@ -2597,6 +2637,7 @@ async function saveDoc(){
     }
   }
 
+  await asegurarNumeroUnico(APP.form);
   var doc=JSON.parse(JSON.stringify(APP.form));
   (doc.rows||[]).forEach(function(r){
     if(r.precioManual==null){
@@ -2990,7 +3031,7 @@ function generarPDF(){
 
 
 function nextRPOCNumero(){
-  var hoy=new Date().toISOString().slice(0,10);
+  var hoy=hoyLocal();
   // El consecutivo es GLOBAL (nunca se reinicia, ni por día ni por año)
   var max=0;
   APP.docs.forEach(function(d){
