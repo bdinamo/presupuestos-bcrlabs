@@ -895,7 +895,7 @@ function renderRPOC(){
 
   // Bloque inferior: Admin si soloAdmin, SGI si fueraLeo
   var tieneFueraLeo=(doc.rows||[]).some(function(r){return r.fueraLeo;});
-  var soloAdmin=doc.solicitarRevAdm&&!tieneFueraLeo;
+  var soloAdmin=(doc.solicitarRevAdm||doc.rpocAdmin)&&!tieneFueraLeo;
   var revHtml='';
   if(soloAdmin){
     revHtml+='<div class="firma-bloque" style="flex:1;">'      +'<label style="font-size:10px;font-weight:600;color:#f59e0b;text-transform:uppercase;letter-spacing:.05em;display:block;margin-bottom:4px;">Revisión y Aprobación Administración</label>'      +'<select id="sel-rev-admin-lower" onchange="APP.form.revAdminNombre=this.value;render();" style="font-size:11px;width:100%;border:0.5px solid #d1d5db;border-radius:4px;padding:4px 6px;font-family:var(--font-sans);color:#111;background:#fff;margin-bottom:4px;">'      +'<option value="" style="color:#111;">— Seleccionar —</option>'      +RPOC_ADMIN_LIST().map(function(p){return'<option value="'+p+'" style="color:#111;"'+(doc.revAdminNombre===p?' selected':'')+'>'+p+'</option>';}).join('')      +'</select>'      +'<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">'      +(doc.tsRevAdmin?'<span class="firma-fecha" style="flex:1;">✓ '+doc.tsRevAdmin+'</span>':'')      +'<button onclick="(function(){var s=document.getElementById(\'sel-rev-admin-lower\');if(!s||!s.value){alert(\'Seleccioná el nombre del revisor primero.\');return;}APP.form.revAdminNombre=s.value;APP.form.tsRevAdmin=new Date().toLocaleString(\'es-AR\');APP.form.estado=\'aprobado\';saveDoc();})();" style="font-size:10px;padding:4px 12px;border:none;border-radius:4px;background:#f59e0b;color:#fff;cursor:pointer;font-family:var(--font-sans);white-space:nowrap;font-weight:600;">'+(doc.tsRevAdmin?'Actualizar':'Registrar y aprobar')+'</button>'      +'</div>'      +'<textarea placeholder="Nota de revisión..." data-fk="revAdminNota" data-df="revAdminNota" style="width:100%;font-size:10px;border:0.5px solid #d1d5db;border-radius:4px;padding:4px;font-family:var(--font-sans);resize:vertical;min-height:36px;margin-top:4px;">'+(doc.revAdminNota||'')+'</textarea>'      +'</div>';
@@ -1598,6 +1598,7 @@ function initGlobalEvents(){
         var accionVal=tieneFueraLeo?'guardar-fuera-leo':'solicitar-rev-adm';
         var err=validarDoc(accionVal);
         if(mostrarErrores(err,'No se puede enviar a revisión'))return;
+        if(APP.form.rpocAdmin)APP.form.solicitarRevAdm=true;
         APP.form._pedirRevision=true;
         saveDoc();return;
       }
@@ -2218,7 +2219,7 @@ function renderForm(){
       </div>
 
       <!-- Revisión Admin -->
-      ${doc.estado==='en_revision_adm'?'<div class="firma-bloque" style="margin-top:8px;border:1.5px solid #fbbf24;border-radius:8px;padding:10px 12px;background:#fffbeb;">'
+      ${(doc.estado==='en_revision_adm'&&!doc.rpocAdmin)?'<div class="firma-bloque" style="margin-top:8px;border:1.5px solid #fbbf24;border-radius:8px;padding:10px 12px;background:#fffbeb;">'
         +'<div style="font-size:10px;font-weight:600;color:#92400e;text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px;">Revisión Administración — en curso</div>'
         +'<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">'        +'<select id="sel-rev-admin" style="font-size:11px;border:0.5px solid #fbbf24;border-radius:4px;padding:4px 8px;font-family:var(--font-sans);color:#111;background:#fff;flex:1;min-width:160px;">'        +'<option value="">— Seleccioná tu nombre —</option>'        +RPOC_ADMIN_LIST().map(function(p){return'<option value="'+p+'"'+(doc.revAdminNombre===p?' selected':'')+'>'+p+'</option>';}).join('')        +'</select>'        +'<button onclick="(function(){var s=document.getElementById(\'sel-rev-admin\');if(!s||!s.value){alert(\'Seleccioná tu nombre primero.\');return;}var errAdm=validarDoc(\'aprobar-adm-a-sgi\');if(errAdm&&errAdm.length){alert(\'No se puede pasar a revisión SGI\\n\\n\'+errAdm.join(\'\\n\'));return;}APP.form.revAdminNombre=s.value;APP.form.tsRevAdmin=new Date().toLocaleString(\'es-AR\');APP.form.estado=\'en_revision_sgi\';saveDoc();})();" style="padding:5px 14px;border:none;border-radius:6px;background:#f59e0b;color:#fff;font-size:12px;font-weight:600;cursor:pointer;font-family:var(--font-sans);white-space:nowrap;">Revisado Admin ✓ → pasar a SGI</button>'        +'</div>'        +(doc.tsRevAdmin?'<div style="font-size:10px;color:#6b7280;margin-top:4px;">Última revisión: '+doc.revAdminNombre+' — '+doc.tsRevAdmin+'</div>':'')
         +'</div>':''}
@@ -2613,7 +2614,7 @@ async function saveDoc(){
       APP.form.version=String(v+1);
       APP.form.estado='borrador';
       // Limpiar flags de revisión al iniciar nueva versión
-      APP.form.solicitarRevAdm=false;
+      APP.form.solicitarRevAdm=!!APP.form.rpocAdmin;
       APP.form.revAdminNombre='';APP.form.tsRevAdmin='';APP.form.revAdminNota='';
       APP.form.revCalidadNombre='';APP.form.tsRevCalidad='';APP.form.revCalidadNota='';
     } else {
