@@ -372,12 +372,24 @@ function gmPrecioVigente(r){
   var cual=Number(r.eid)===1000;
   return (cual?GM_PRECIO_CUALIT_BASE:GM_PRECIO_CUANTIT_BASE)+(n-1)*(cual?GM_PRECIO_CUALIT_ADIC:GM_PRECIO_CUANTIT_ADIC);
 }
-function unitPriceNow(r,tarifa){
+// Tarifa IPC: precio LEO + % IPC (configurable en la hoja IPC → TablaIPC). Los ensayos fuera de LEO no llevan IPC.
+let IPC_PCT=0;
+function precioConIpc(base,tarifa,ipcPct){
+  if(tarifa!=='ipc') return base;
+  return Math.round((Number(base)||0)*(1+(Number(ipcPct)||0)/100));
+}
+function ipcPctDe(doc){ return (doc&&doc.ipcPct!=null&&doc.ipcPct!=='')?Number(doc.ipcPct):IPC_PCT; }
+function precioCatalogo(e,tarifa,ipcPct){
+  if(!e) return 0;
+  if(tarifa==='ipc') return precioConIpc(e.p,tarifa,ipcPct);
+  return (tarifa==='consorcio'&&e.pc)?e.pc:e.p;
+}
+function unitPriceNow(r,tarifa,ipcPct){
   if(r.precioManual!=null) return r.precioManual;
   const e=getE(r.eid);
   if(!e&&!r.fueraLeo) return 0;
-  if(r.gm_precio!==undefined){ var g=gmPrecioVigente(r); if(g!==undefined&&!isNaN(g)) r.gm_precio=g; return r.gm_precio; }
-  return e?(tarifa==='consorcio'&&e.pc?e.pc:e.p):0;
+  if(r.gm_precio!==undefined){ var g=gmPrecioVigente(r); if(g!==undefined&&!isNaN(g)) r.gm_precio=g; return precioConIpc(r.gm_precio,tarifa,ipcPct); }
+  return precioCatalogo(e,tarifa,ipcPct);
 }
 function dedupTecnica(texto){
   if(!texto) return texto;
@@ -421,7 +433,7 @@ function nombreArchivoDoc(doc,prefijo){
   var full=(prefijo?prefijo+' ':'')+base+(cliente?' '+cliente:'');
   return full.replace(/[\/\\:\*\?"<>\|]/g,'-');
 }
-const rowT=r=>{var p=0;if(r.precioManual!=null){p=r.precioManual;}else if(r.precioCongelado!=null){p=r.precioCongelado;}else{const e=getE(r.eid);if(!e&&!r.fueraLeo)return 0;var tarifa=(APP.form&&APP.form.tarifa)?APP.form.tarifa:'leo';p=r.gm_precio!==undefined?r.gm_precio:(e?(tarifa==='consorcio'&&e.pc?e.pc:e.p):0);}return r.cant?p*r.cant*(1-(r.bonif||0)/100):0;};
+const rowT=r=>{var p=0;if(r.precioManual!=null){p=r.precioManual;}else if(r.precioCongelado!=null){p=r.precioCongelado;}else{const e=getE(r.eid);if(!e&&!r.fueraLeo)return 0;var tarifa=(APP.form&&APP.form.tarifa)?APP.form.tarifa:'leo';p=r.gm_precio!==undefined?precioConIpc(r.gm_precio,tarifa,ipcPctDe(APP.form)):precioCatalogo(e,tarifa,ipcPctDe(APP.form));}return r.cant?p*r.cant*(1-(r.bonif||0)/100):0;};
 let GM_CODIGO_ROJO=26857;
 let GM_PRECIO_CUALIT_BASE=224206;
 let GM_PRECIO_CUALIT_ADIC=155906;
@@ -460,10 +472,15 @@ function openEdit(id,soloLectura){var d=APP.docs.find(function(x){return x.id===
   // Si se va a editar un doc ya aprobado/enviado, esto va a generar una nueva versión al guardar:
   // refrescamos el precio de catálogo desde ahora, para que se vea el precio vigente mientras se edita (no recién al guardar)
   if(!soloLectura&&(doc.estado==='aprobado'||doc.estado==='enviado')){
+    // Nueva versión: se limpia "Válido hasta" y la fecha de apertura pasa a ser hoy
+    doc.validoHasta='';
+    doc.fecha=hoyLocal();
+    if(doc.tarifa==='ipc') doc.ipcPct=IPC_PCT;
     doc.rows.forEach(function(r){
-      if(r.precioManual==null){ r.precioCongelado=unitPriceNow(r,doc.tarifa||'leo'); }
+      if(r.precioManual==null){ r.precioCongelado=unitPriceNow(r,doc.tarifa||'leo',ipcPctDe(doc)); }
     });
   }
+  if(!soloLectura&&doc.tarifa==='ipc'&&doc.estado==='borrador') doc.ipcPct=IPC_PCT;
   APP.form=doc;APP.editId=id;APP.view='form';APP.readOnly=!!soloLectura;APP.ui={showMgrElab:false,showMgrRev:false,showMgrApr:false,showLog:false,showStatic:false,showObs:false,showEntrega:true,savedFlash:false,newApv:''};render();}
 
 let BIB_FUERA_LEO=[];
@@ -506,7 +523,7 @@ var GM_NIVEL_DET="0,1%";
 let GM_CONSTRUCCIONES=[];
 let GM_EVENTOS={};
 
-function openEnsayoModal(){MODAL_SEL=[];MODAL_MAT=null;MODAL_ENS=null;MODAL_TAB=null;MODAL_CAT=null;renderModalMatrizGrilla();}
+function openEnsayoModal(){if(ensayosBloqueados()){alert('En revisión Administración no se pueden agregar, eliminar ni modificar ensayos.\nVolvé el documento a borrador para cambiarlos.');return;}MODAL_SEL=[];MODAL_MAT=null;MODAL_ENS=null;MODAL_TAB=null;MODAL_CAT=null;renderModalMatrizGrilla();}
 
 
 /* PASO 1a: Grilla de categorías */
@@ -962,7 +979,7 @@ const BASE = `/sites/${SITE_ID}/drive/items/${ITEM_ID}/workbook`;
 
 // --- Lectura inicial (reemplaza loadStorage) ---
 async function loadStorage(){
-  const [pres, resp, log, fueraLeo, config, catalogoLeo, eventosGm, matrizEnsayos, categoriasMatriz, observaciones, motivosRpoc] = await Promise.all([
+  const [pres, resp, log, fueraLeo, config, catalogoLeo, eventosGm, matrizEnsayos, categoriasMatriz, observaciones, motivosRpoc, tablaIpc] = await Promise.all([
     graphFetch(`${BASE}/tables('TablaPresupuestos')/rows`),
     graphFetch(`${BASE}/tables('TablaResponsables')/rows`),
     graphFetch(`${BASE}/tables('TablaLogFirmas')/rows`),
@@ -973,8 +990,38 @@ async function loadStorage(){
     graphFetch(`${BASE}/tables('TablaMatrizEnsayos')/rows`),
     graphFetch(`${BASE}/tables('TablaCategoriasMatriz')/rows`),
     graphFetch(`${BASE}/tables('TablaObservaciones')/rows`),
-    graphFetch(`${BASE}/tables('TablaMotivosRPOC')/rows`)
+    graphFetch(`${BASE}/tables('TablaMotivosRPOC')/rows`),
+    graphFetch(`${BASE}/tables('TablaIPC')/rows`).catch(function(e){ console.warn('No se pudo leer TablaIPC (¿falta crear la hoja/tabla?):', e); return {value:[]}; })
   ]);
+
+  // TablaIPC: columnas Periodo (mes), Porcentaje — se usa el IPC del mes en curso; si ese mes no está cargado, el del último mes anterior.
+  // Periodo puede ser una fecha de Excel (ej. 01/12/2026 con formato mmm-yyyy), "2026-12", "12/2026" o "Dic-2026". Porcentaje: 2,5 = 2,5%.
+  IPC_PCT = 0;
+  (function(){
+    const MESES = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+    const mesNum = v => {
+      if(v==null||v==='') return null;
+      if(typeof v==='number'){ const d=new Date(Math.round((v-25569)*86400000)); return d.getUTCFullYear()*12+d.getUTCMonth(); }
+      const t=String(v).trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+      let m;
+      if((m=/^(\d{4})-(\d{1,2})/.exec(t))) return (+m[1])*12+(+m[2]-1);
+      if((m=/^(?:\d{1,2}\/)?(\d{1,2})\/(\d{4})$/.exec(t))) return (+m[2])*12+(+m[1]-1);
+      if((m=/^([a-z]{3})[a-z]*[-\s\/.]+(\d{4})$/.exec(t))){ const i=MESES.indexOf(m[1]); if(i>=0) return (+m[2])*12+i; }
+      return null;
+    };
+    const hoy=new Date(), ahora=hoy.getFullYear()*12+hoy.getMonth();
+    let mejor=null, ultimo=null;
+    (tablaIpc.value||[]).forEach(r => {
+      const v = r.values[0];
+      const crudo = String(v[1]==null?'':v[1]).trim();
+      const n = Number(crudo.replace('%','').replace(',','.'));
+      if(crudo==='' || isNaN(n)) return;
+      ultimo = n;
+      const mes = mesNum(v[0]);
+      if(mes!=null && mes<=ahora && (mejor==null || mes>=mejor.mes)) mejor = {mes, n};
+    });
+    IPC_PCT = mejor ? mejor.n : (ultimo!=null ? ultimo : 0);
+  })();
 
   // TablaObservaciones: columnas Clave, Texto
   OBS_LISTA = observaciones.value.map(r => {
@@ -1039,9 +1086,12 @@ async function loadStorage(){
   }).filter(Boolean);
 
   // TablaResponsables: columnas Nombre, Rol, Area — Rol = "Elaborador" | "Revisor" | "Aprobador"
-  APP.elaboradores = resp.value.filter(r => r.values[0][1] === 'Elaborador').map(r => r.values[0][0]);
-  APP.revisores = resp.value.filter(r => r.values[0][1] === 'Revisor').map(r => r.values[0][0]);
-  APP.approvers = resp.value.filter(r => r.values[0][1] === 'Aprobador').map(r => r.values[0][0]);
+  // El rol se compara sin importar mayúsculas ni espacios sobrantes; el nombre se limpia de espacios.
+  const _rolDe = r => String(r.values[0][1]||'').trim().toLowerCase();
+  const _nomDe = r => String(r.values[0][0]||'').trim();
+  APP.elaboradores = resp.value.filter(r => _rolDe(r) === 'elaborador').map(_nomDe).filter(Boolean);
+  APP.revisores = resp.value.filter(r => _rolDe(r) === 'revisor').map(_nomDe).filter(Boolean);
+  APP.approvers = resp.value.filter(r => _rolDe(r) === 'aprobador').map(_nomDe).filter(Boolean);
 
   APP.sigLog = log.value.map(r => {
     const v = r.values[0];
@@ -1213,6 +1263,83 @@ async function appendSigLogRemote(entry){
     method: "POST",
     body: JSON.stringify({ values: [[entry.role, entry.name, entry.ts, entry.tipo, entry.numero, entry.version, entry.cliente]] })
   });
+}
+
+// --- TiemposRPOC: una fila por RPOC y versión (se crea o se actualiza al guardar / cambiar estado / registrar envío) ---
+// Requiere que en la hoja TiemposRPOC exista una tabla de Excel llamada TablaTiemposRPOC.
+// Las columnas se reconocen por el texto del encabezado (sin importar orden, mayúsculas ni tildes);
+// las que la app no maneja (p. ej. la fórmula de "Tiempo inicio RPOC - comunicación") no se tocan.
+var _tiemposAvisado=false;
+function _normH(s){ return String(s||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim(); }
+function _serialExcel(v){
+  if(v==null||v==='') return '';
+  var y,m,d,t=String(v).trim(), mm;
+  if((mm=/^(\d{4})-(\d{2})-(\d{2})$/.exec(t))){ y=+mm[1]; m=+mm[2]; d=+mm[3]; }
+  else if((mm=/^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(t))){ d=+mm[1]; m=+mm[2]; y=+mm[3]; }
+  else { var dt=new Date(t); if(isNaN(dt)) return ''; y=dt.getFullYear(); m=dt.getMonth()+1; d=dt.getDate(); }
+  return Math.floor(Date.UTC(y,m-1,d)/86400000)+25569;
+}
+function _filaTiempos(doc){
+  var rows=doc.rows||[];
+  var tieneFuera=rows.some(function(r){return r.fueraLeo;});
+  var soloAdm=(doc.solicitarRevAdm||doc.rpocAdmin)&&!tieneFuera;
+  var nombres=[],mats=[];
+  rows.forEach(function(r){
+    var e=r.eid?getE(r.eid):null; var n=e?e.n:(r.nombreLibre||'');
+    if(n&&nombres.indexOf(n)===-1)nombres.push(n);
+    var mt=r.mat1||r.matriz||''; if(mt&&mats.indexOf(mt)===-1)mats.push(mt);
+  });
+  var detalle=[];
+  if(doc.rpocAdmin)detalle.push('Administrativa');
+  if(rows.some(function(r){return r.eid&&!r.fueraLeo&&Number(r.bonif)>0;}))detalle.push('Bonificación');
+  if(Number(doc.bonifG)>0)detalle.push('Bonificación general');
+  if(doc.tarifa==='ipc')detalle.push('Tarifa IPC');
+  if(tieneFuera)detalle.push('Fuera de LEO');
+  var motivos=(doc.rpocMotivos||[]).map(function(k){var m=RPOC_MOTIVOS.find(function(x){return x.k===k;});return m?m.l:k;});
+  var est={borrador:'En proceso',en_revision_adm:'En proceso',en_revision_sgi:'En proceso',finalizado:'En proceso',aprobado:'Aprobada',enviado:'Aprobada',rechazado:'Rechazada'}[doc.estado]||doc.estado;
+  var aprobFecha=doc.tsRevCalidad||((doc.estado==='aprobado'||doc.estado==='enviado')&&soloAdm?doc.tsRevAdmin:'');
+  return [
+    [function(h){return /^n.{0,2} ?rpoc$/.test(h);}, doc.numero],
+    [function(h){return h==='version';}, Number(doc.version)||0],
+    [function(h){return h==='fecha inicio';}, _serialExcel(doc.fecha)],
+    [function(h){return h.indexOf('vto')!==-1;}, _serialExcel(doc.validoHasta)],
+    [function(h){return h==='estado';}, est],
+    [function(h){return h==='cliente';}, doc.cliente||''],
+    [function(h){return h==='tipo de rpoc';}, tieneFuera?'Tec/Adm':'Admin'],
+    [function(h){return h==='matriz';}, mats.join('; ')],
+    [function(h){return h==='ensayo';}, nombres.join('; ')],
+    [function(h){return /^detalle/.test(h);}, detalle.join(' + ')],
+    [function(h){return /^motivo/.test(h);}, motivos.join('; ')],
+    [function(h){return /^fecha fin revision/.test(h);}, _serialExcel(doc.tsRevAdmin)],
+    [function(h){return /^fecha aprobacion/.test(h);}, _serialExcel(aprobFecha)],
+    [function(h){return /^fecha de comunicacion/.test(h);}, doc.estado==='enviado'?_serialExcel(doc.enviadoTs):'']
+  ];
+}
+async function registrarTiemposRPOC(doc){
+  if(!doc||doc.tipo!=='RPOC'||doc.historico||!doc.numero) return;
+  try{
+    var T=`${BASE}/tables('TablaTiemposRPOC')`;
+    var cols=(await graphFetch(`${T}/columns`)).value.map(function(c){return _normH(c.name);});
+    var filas=(await graphFetch(`${T}/rows`)).value;
+    var def=_filaTiempos(doc);
+    var iNum=cols.findIndex(def[0][0]), iVer=cols.findIndex(def[1][0]);
+    if(iNum<0){ throw new Error('No se encontró la columna "N° RPOC" en TablaTiemposRPOC'); }
+    var idx=filas.findIndex(function(r){
+      var v=r.values[0];
+      return String(v[iNum]).trim()===String(doc.numero).trim() && (iVer<0 || Number(v[iVer])===(Number(doc.version)||0));
+    });
+    var valores=cols.map(function(){return null;});   // null = no tocar esa columna
+    def.forEach(function(d){ var i=cols.findIndex(d[0]); if(i>=0) valores[i]=d[1]; });
+    if(idx>=0){
+      await graphFetch(`${T}/rows/itemAt(index=${idx})`,{method:'PATCH',body:JSON.stringify({values:[valores]})});
+    } else {
+      try{ await graphFetch(`${T}/rows/add`,{method:'POST',body:JSON.stringify({values:[valores]})}); }
+      catch(e1){ await graphFetch(`${T}/rows/add`,{method:'POST',body:JSON.stringify({values:[valores.map(function(x){return x==null?'':x;})]})}); }
+    }
+  }catch(e){
+    console.error('No se pudo registrar en TiemposRPOC:',e);
+    if(!_tiemposAvisado){ _tiemposAvisado=true; alert('El documento se guardó, pero no se pudo registrar en la hoja TiemposRPOC.\nRevisá que en esa hoja exista una tabla llamada TablaTiemposRPOC.'); }
+  }
 }
 
 async function recordSig(role){
@@ -1439,7 +1566,7 @@ function confirmarEnvio(){
   doc.enviadoNota=nota;
   doc.enviadoTs=new Date().toISOString();
   doc.updatedAt=new Date().toISOString();
-  saveDocRemote(doc).catch(function(e){console.error('Error al guardar envío en SharePoint:',e);alert('No se pudo guardar en SharePoint.');});
+  saveDocRemote(doc).then(function(){registrarTiemposRPOC(doc);}).catch(function(e){console.error('Error al guardar envío en SharePoint:',e);alert('No se pudo guardar en SharePoint.');});
   cerrarPopoverEnvio();
   render();
 }
@@ -1598,7 +1725,7 @@ function initGlobalEvents(){
         var accionVal=tieneFueraLeo?'guardar-fuera-leo':'solicitar-rev-adm';
         var err=validarDoc(accionVal);
         if(mostrarErrores(err,'No se puede enviar a revisión'))return;
-        if(APP.form.rpocAdmin)APP.form.solicitarRevAdm=true;
+        if(APP.form.rpocAdmin||(!tieneFueraLeo&&motivoRPOCAuto(APP.form)))APP.form.solicitarRevAdm=true;
         APP.form._pedirRevision=true;
         saveDoc();return;
       }
@@ -1648,7 +1775,7 @@ function initGlobalEvents(){
       return;
     }
     // Botón eliminar
-    var delBtn=e.target.closest('[data-del]');
+    var delBtn=APP.view==='list'?e.target.closest('[data-del]'):null;
     if(delBtn){
       if(confirm('¿Eliminar este documento?')){
         var idBorrar=delBtn.dataset.del;
@@ -1671,7 +1798,7 @@ function initGlobalEvents(){
       if(d){
         d.estado=e.target.value;d.updatedAt=new Date().toISOString();
         render();
-        saveDocRemote(d).catch(function(e){console.error('Error al guardar estado en SharePoint:',e);alert('No se pudo guardar en SharePoint.');});
+        saveDocRemote(d).then(function(){registrarTiemposRPOC(d);}).catch(function(e){console.error('Error al guardar estado en SharePoint:',e);alert('No se pudo guardar en SharePoint.');});
       }
       return;
     }
@@ -1979,6 +2106,7 @@ let OBS_LISTA=[];
 
 function renderForm(){
   var doc=APP.form;if(!doc)return'';
+  var lockEns=ensayosBloqueados(), dis=lockEns?' disabled':'';
   var sub=(doc.rows||[]).reduce(function(s,r){return s+rowT(r);},0),dG=sub*doc.bonifG/100,tot=sub-dG+(doc.codigoRojo?GM_CODIGO_ROJO:0);
   var tipoLabel=doc.tipo==='PR'?'PRESUPUESTO':'REVISIÓN DE PEDIDOS, OFERTAS Y CONTRATOS';
   function apvSel(val,role){return`<select class="f" data-fk="${role}s" data-df="${role}" style="flex:1;">${!val?`<option value="">— seleccionar —</option>`:``}${APP.approvers.map(function(a){return`<option value="${a}"${a===val?' selected':''}>${a}</option>`;}).join('')}${val&&!APP.approvers.includes(val)?`<option value="${val}" selected>${val}</option>`:''}</select>`;}
@@ -2025,14 +2153,14 @@ function renderForm(){
          <div style="width:0.5px;height:20px;background:rgba(255,255,255,.2);"></div>
          <button class="tipo-btn${doc.tipo==='PR'?' sel':''}" data-tipo="PR" ${APP.readOnly?'disabled':''}>PR</button>
          <button class="tipo-btn${doc.tipo==='RPOC'?' sel':''}" data-tipo="RPOC" ${APP.readOnly?'disabled':''}>RPOC</button>
-         ${(doc.tipo==='PR'&&!APP.readOnly)?'<button data-action="solicitar-rev-adm" style="font-size:11px;padding:3px 10px;border:0.5px solid #fbbf24;border-radius:6px;background:#fffbeb;color:#92400e;cursor:pointer;font-family:var(--font-sans);white-space:nowrap;margin-left:6px;">Solicitar revisión Adm →RPOC</button>':''}
-         <span style="font-size:13px;font-weight:500;color:#fff;">${tipoLabel}</span>
+                  <span style="font-size:13px;font-weight:500;color:#fff;">${tipoLabel}</span>
          ${APP.readOnly?'<span style="font-size:10px;font-weight:700;padding:3px 10px;border-radius:10px;background:#fef3c7;color:#92400e;border:1px solid #fbbf24;white-space:nowrap;">🔒 SOLO LECTURA</span>':''}
        </div>
        <div style="display:flex;gap:7px;align-items:center;">
-         <select ${APP.readOnly?'disabled':''} onchange="APP.form.tarifa=this.value;render();saveDocRemote(APP.form).catch(function(e){console.error('Error al guardar tarifa en SharePoint:',e);alert('No se pudo guardar en SharePoint.');});" style="font-size:10px;color:#fff;background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.35);cursor:pointer;border-radius:4px;padding:3px 6px;font-family:var(--font-sans);" title="Tipo de tarifa">
+         <select ${APP.readOnly?'disabled':''} onchange="cambiarTarifa(this.value);" style="font-size:10px;color:#fff;background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.35);cursor:pointer;border-radius:4px;padding:3px 6px;font-family:var(--font-sans);" title="Tipo de tarifa">
             <option value="leo" style="color:#111;background:#fff;"${(doc.tarifa||'leo')==='leo'?' selected':''}>📋 Tarifa LEO</option>
             <option value="consorcio" style="color:#111;background:#fff;"${doc.tarifa==='consorcio'?' selected':''}>🤝 Tarifa Consorcio</option>
+            <option value="ipc" style="color:#111;background:#fff;"${doc.tarifa==='ipc'?' selected':''}>📈 Tarifa IPC (+${String(ipcPctDe(doc)).replace('.',',')}%)</option>
           </select>
           ${(function(){
             var opts=doc.tipo==='RPOC'?EST_EDIT_RPOC:EST_EDIT_PR;
@@ -2116,7 +2244,7 @@ function renderForm(){
             var leoBadge=enLeo
               ?'<span style="font-size:10px;font-weight:600;padding:1px 6px;border-radius:8px;background:#d1fae5;color:#065f46;border:1px solid #34d399;">✓ LEO</span>'
               :'<span style="font-size:10px;font-weight:600;padding:2px 8px;border-radius:6px;background:#fee2e2;color:#991b1b;border:1px solid #f87171;white-space:nowrap;">✗ Fuera</span>';
-            var tarifa=(APP.form&&APP.form.tarifa)?APP.form.tarifa:'leo';var esGM=row.gm_precio!==undefined;var pUnit=row.precioCongelado!=null?row.precioCongelado:(row.precioManual!=null?row.precioManual:(e?(tarifa==='consorcio'&&e.pc?e.pc:e.p):0));
+            var tarifa=(APP.form&&APP.form.tarifa)?APP.form.tarifa:'leo';var esGM=row.gm_precio!==undefined;var pUnit=row.precioCongelado!=null?row.precioCongelado:(row.precioManual!=null?row.precioManual:precioCatalogo(e,tarifa,ipcPctDe(APP.form)));
             return`<tr style="${row.fueraLeo?'background:#fff8f8;':''}">
               <td><span class="rn">${i+1}</span></td>
               <td><div style="font-size:11px;color:#1d3557;font-weight:500;padding:3px 4px;">${row.mat1||'—'}</div></td>
@@ -2126,19 +2254,19 @@ function renderForm(){
               }</td>
               <td><div style="font-size:10.5px;color:#6b7280;padding:3px 4px;line-height:1.4;max-width:150px;display:-webkit-box;-webkit-line-clamp:10;-webkit-box-orient:vertical;overflow:hidden;" title="${(tecPlano||'').replace(/"/g,'&quot;')}">${tec||'—'}</div></td>
               <td style="text-align:center;white-space:nowrap;">${leoBadge}</td>
-              <td><input type="number" min="1" data-fk="cant${row.uid}" data-rn="cant" data-ruid="${row.uid}" value="${row.cant}" style="text-align:right;width:38px;"></td>
+              <td><input type="number" min="1" data-fk="cant${row.uid}" data-rn="cant" data-ruid="${row.uid}" value="${row.cant}" style="text-align:right;width:38px;"${dis}></td>
               <td><div style="font-size:11px;padding:3px 4px;color:#6b7280;max-width:140px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;" title="${(muestra||'').replace(/"/g,'&quot;')}">${muestra}</div></td>
-              <td><input type="number" min="0" max="100" data-fk="bon${row.uid}" data-rn="bonif" data-ruid="${row.uid}" value="${row.bonif}" style="text-align:right;width:42px;"></td>
+              <td><input type="number" min="0" max="100" data-fk="bon${row.uid}" data-rn="bonif" data-ruid="${row.uid}" value="${row.bonif}" style="text-align:right;width:42px;"${dis}></td>
               <td>${esGM?'<div style="font-size:10px;text-align:right;padding:4px;color:#9ca3af;font-style:italic;" title="El precio de OGM combina un valor base más un adicional por evento; no es lineal por unidad.">— combo —</div>':'<div style="font-size:11px;text-align:right;padding:4px;color:'+(e&&e.precioLeoProvisorio?'#f59e0b':(row.fueraLeo&&row.precioManual==null?'#f59e0b':'#374151'))+';font-weight:'+(row.fueraLeo||(e&&e.precioLeoProvisorio)?'600':'400')+';" title="'+(e&&e.precioLeoProvisorio?'Precio LEO provisorio (igual al de consorcio) hasta confirmar el valor real':'')+'">'+(e&&e.precioLeoProvisorio?'⚠ ':'')+(row.fueraLeo&&row.precioManual==null?'⚠ '+fmtC(pUnit):fmtC(pUnit))+'</div>'}</td>
               <td><div class="pf${t>0?"":" em"}">${t>0?fmtC(t):'—'}</div></td>
-              <td><button class="delbtn" data-del="${row.uid}">✕</button></td>
+              <td>${lockEns?'':`<button class="delbtn" data-del="${row.uid}">✕</button>`}</td>
             </tr>`;
           }).join("")}
         </tbody>
       </table>
     </div>
-    <button class="addbtn" id="addrow">＋ Agregar ensayo(s) del LEO</button>
-    <button class="addbtn" id="addrow-fuera" style="background:#fff8f8;border-color:#f87171;color:#991b1b;margin-left:6px;">＋ Agregar ensayo fuera de LEO</button>
+    ${lockEns?'<div style="font-size:11px;color:#92400e;background:#fffbeb;border:1px solid #fbbf24;border-radius:6px;padding:7px 10px;margin-bottom:.85rem;">🔒 En revisión Administración no se pueden agregar, eliminar ni modificar ensayos. Para cambiar algo, volvé el documento a borrador.</div>':`<button class="addbtn" id="addrow">＋ Agregar ensayo(s) del LEO</button>
+    <button class="addbtn" id="addrow-fuera" style="background:#fff8f8;border-color:#f87171;color:#991b1b;margin-left:6px;">＋ Agregar ensayo fuera de LEO</button>`}
 
     <!-- BLOQUE FUERA DE LEO -->
     ${(doc.rows||[]).some(function(r){return r.fueraLeo;})?`<div class="fsec" style="margin-top:14px;border:1.5px solid #f87171;border-radius:6px;padding:10px 12px;background:#fff8f8;">
@@ -2194,24 +2322,24 @@ function renderForm(){
               var tec=tecLineas.join('<br><br>');
               var tecPlano=tecLineas.join(' | ');
               var t=rowT(row);
-              var tarifa=(APP.form&&APP.form.tarifa)?APP.form.tarifa:'leo';var pUnit=row.precioCongelado!=null?row.precioCongelado:(row.precioManual!=null?row.precioManual:(e?(tarifa==='consorcio'&&e.pc?e.pc:e.p):0));
+              var tarifa=(APP.form&&APP.form.tarifa)?APP.form.tarifa:'leo';var pUnit=row.precioCongelado!=null?row.precioCongelado:(row.precioManual!=null?row.precioManual:precioCatalogo(e,tarifa,ipcPctDe(APP.form)));
               var sinPrecio=row.precioManual==null;
               var muestra=e?resolverMuestra(e.m,row.mat1||''):'—';
               return '<tr style="background:#fff8f8;">'
                 +'<td style="padding:4px 6px;text-align:center;">'+(i+1)+'</td>'
                 +'<td style="padding:4px 6px;">'+(row.mat1||'—')+'</td>'
                 +'<td style="padding:4px 6px;">'+(row.nombreLibre||(e?e.n:'—'))+(row.esDeriv?' <b style="color:#92400e;">**</b>':'')+(row.gm_desc?'<br><small style="color:#1d3557;">'+row.gm_desc+'</small>':'')+'</td>'
-                +'<td style="padding:4px 6px;"><input type="text" class="f" data-fk="tecfl'+row.uid+'" data-rn="tec" data-ruid="'+row.uid+'" value="'+(tecPlano||'')+'" placeholder="Técnica..." style="width:100%;font-size:10px;"></td>'
+                +'<td style="padding:4px 6px;"><input type="text" class="f" data-fk="tecfl'+row.uid+'" data-rn="tec" data-ruid="'+row.uid+'" value="'+(tecPlano||'')+'" placeholder="Técnica..." style="width:100%;font-size:10px;"'+dis+'></td>'
                 +'<td style="padding:4px 6px;text-align:center;"><span style="font-size:10px;font-weight:600;padding:1px 6px;border-radius:8px;background:#fee2e2;color:#991b1b;border:1px solid #f87171;">✗ Fuera</span></td>'
-                +'<td style="padding:4px 6px;"><input type="number" min="1" data-fk="cant'+row.uid+'" data-rn="cant" data-ruid="'+row.uid+'" value="'+row.cant+'" style="width:38px;text-align:right;"></td>'
-                +'<td style="padding:4px 6px;"><input type="text" class="f" data-fk="muesfl'+row.uid+'" data-rn="muestraLibre" data-ruid="'+row.uid+'" value="'+(row.muestraLibre?row.muestraLibre:(muestra!=='—'?muestra:''))+'" placeholder="Muestra mín..." style="width:100%;font-size:10px;"></td>'
-                +'<td style="padding:4px 6px;"><input type="number" min="0" max="100" data-fk="bon'+row.uid+'" data-rn="bonif" data-ruid="'+row.uid+'" value="'+row.bonif+'" style="width:42px;text-align:right;"></td>'
+                +'<td style="padding:4px 6px;"><input type="number" min="1" data-fk="cant'+row.uid+'" data-rn="cant" data-ruid="'+row.uid+'" value="'+row.cant+'" style="width:38px;text-align:right;"'+dis+'></td>'
+                +'<td style="padding:4px 6px;"><input type="text" class="f" data-fk="muesfl'+row.uid+'" data-rn="muestraLibre" data-ruid="'+row.uid+'" value="'+(row.muestraLibre?row.muestraLibre:(muestra!=='—'?muestra:''))+'" placeholder="Muestra mín..." style="width:100%;font-size:10px;"'+dis+'></td>'
+                +'<td style="padding:4px 6px;"><input type="number" min="0" max="100" data-fk="bon'+row.uid+'" data-rn="bonif" data-ruid="'+row.uid+'" value="'+row.bonif+'" style="width:42px;text-align:right;"'+dis+'></td>'
                 +'<td style="padding:4px 6px;">'
-                  +'<input type="text" inputmode="decimal" data-fk="pm'+row.uid+'" data-rn="precioManual" data-num="1" data-ruid="'+row.uid+'" value="'+pUnit+'" style="width:72px;text-align:right;'+(sinPrecio?'background:#fef3c7;border-color:#f59e0b;color:#92400e;font-weight:600;':'')+'">'
+                  +'<input type="text" inputmode="decimal" data-fk="pm'+row.uid+'" data-rn="precioManual" data-num="1" data-ruid="'+row.uid+'" value="'+pUnit+'" style="width:72px;text-align:right;'+(sinPrecio?'background:#fef3c7;border-color:#f59e0b;color:#92400e;font-weight:600;':'')+'"'+dis+'>'
                   +(sinPrecio?'<div style="font-size:9px;color:#f59e0b;margin-top:1px;">⚠ Sugerido</div>':'')
                 +'</td>'
                 +'<td style="padding:4px 6px;text-align:right;font-weight:600;">'+(t>0?fmtC(t):'—')+'</td>'
-                +'<td style="padding:4px 6px;"><button class="delbtn" data-del="'+row.uid+'">✕</button></td>'
+                +'<td style="padding:4px 6px;">'+(lockEns?'':'<button class="delbtn" data-del="'+row.uid+'">✕</button>')+'</td>'
                 +'</tr>';
             }).join('')}
           </tbody>
@@ -2405,7 +2533,7 @@ function bindForm(){
   },50);
   document.querySelectorAll('[data-df]').forEach(function(el){el.addEventListener('input',function(){APP.form[el.dataset.df]=el.type==='number'?Number(el.value):el.value;render();});});
   document.querySelectorAll('[data-df-blur]').forEach(function(el){el.addEventListener('blur',function(){APP.form[el.dataset.dfBlur]=el.value;});el.addEventListener('change',function(){APP.form[el.dataset.dfBlur]=el.value;});});
-  document.querySelectorAll('[data-dr]').forEach(function(el){el.addEventListener('input',function(){APP.form[el.dataset.dr]=el.type==='number'?Number(el.value):el.type==='checkbox'?el.checked:el.value;render();});});
+  document.querySelectorAll('[data-dr]').forEach(function(el){el.addEventListener('input',function(){APP.form[el.dataset.dr]=el.type==='number'?Number(el.value):el.type==='checkbox'?el.checked:el.value;if(el.dataset.dr==='bonifG')revisarRPOCAuto();render();});});
   document.querySelectorAll('[data-dr]').forEach(function(el){el.addEventListener('change',function(){if(el.type==='checkbox'){APP.form[el.dataset.dr]=el.checked;render();}});});
   document.querySelectorAll('[data-rpoc-admin]').forEach(function(el){el.addEventListener('change',function(){
     if(el.checked){activarRPOCAdmin();}else{desactivarRPOCAdmin();}
@@ -2433,16 +2561,14 @@ function bindForm(){
   document.querySelectorAll('[data-ra]').forEach(function(el){el.addEventListener('change',function(){var r=APP.form.rows.find(function(x){return x.uid==el.dataset.ra;});if(!r)return;r.aitem=el.value;render();});});
   document.querySelectorAll('[data-rm]').forEach(function(el){el.addEventListener('input',function(){var r=APP.form.rows.find(function(x){return x.uid==el.dataset.rm;});if(!r)return;r.matriz=el.value;});});
   document.querySelectorAll('[data-rn]').forEach(function(el){el.addEventListener('input',function(){
+    if(ensayosBloqueados())return;
     var r=APP.form.rows.find(function(x){return x.uid==el.dataset.ruid;});
     if(!r)return;
     r[el.dataset.rn]=(el.type==='number'||el.dataset.num)?Number(el.value):el.value;
-    if(el.dataset.rn==='bonif'&&r.eid&&!r.fueraLeo){
-      if(Number(r.bonif)>0){ convertirAPROCSiHaceFalta(); }
-      else{ revertirAPRSiHaceFalta(); }
-    }
+    if(el.dataset.rn==='bonif'&&r.eid&&!r.fueraLeo){ revisarRPOCAuto(); }
     render();
   });});
-  document.querySelectorAll('[data-del]').forEach(function(el){el.addEventListener('click',function(){APP.form.rows=APP.form.rows.filter(function(r){return r.uid!=el.dataset.del;});revertirAPRSiHaceFalta();render();});});
+  document.querySelectorAll('[data-del]').forEach(function(el){el.addEventListener('click',function(){if(ensayosBloqueados())return;APP.form.rows=APP.form.rows.filter(function(r){return r.uid!=el.dataset.del;});revertirAPRSiHaceFalta();render();});});
   document.getElementById('addrow')&&document.getElementById('addrow').addEventListener('click',function(){openEnsayoModal();});
   document.getElementById('toggle-pie-entrega')&&document.getElementById('toggle-pie-entrega').addEventListener('click',function(){APP.ui.showEntrega=!APP.ui.showEntrega;render();});
   document.getElementById('btn-show-obs')&&document.getElementById('btn-show-obs').addEventListener('click',function(){APP.ui.showObs=!APP.ui.showObs;render();});
@@ -2524,9 +2650,9 @@ function validarDoc(accion){
     if(!tieneAlgunEnsayo) errores.push('• Debe tener al menos un ensayo cargado');
     // Verificar que todos los ensayos LEO tienen bonificación definida (campo bonifG o por fila)
     var hayPreciosIncompletos=rows.some(function(r){return !r.fueraLeo&&r.eid&&(!r.bonif&&r.bonif!==0)&&!doc.bonifG;});
-    // Validación simplificada: el % de bonificación general debe estar seteado
-    if(!doc.bonifG||Number(doc.bonifG)===0)
-      errores.push('• El % de bonificación general debe ser mayor a 0');
+    // Debe haber un motivo de RPOC: bonificación (por ensayo o general) o tarifa IPC
+    if(!motivoRPOCAuto(doc))
+      errores.push('• Debe haber bonificación (por ensayo o general) o tarifa IPC');
   }
 
   // ── RPOC fuera de LEO: guardar borrador ──────────────────────────────────
@@ -2585,7 +2711,7 @@ async function saveDoc(){
   var eraRpoc=APP.form.tipo==='RPOC';
 
   // ── Determinar tipo PR / RPOC ──
-  if(tieneFueraLeo||APP.form.solicitarRevAdm||APP.form.rpocAdmin){
+  if(tieneFueraLeo||APP.form.solicitarRevAdm||APP.form.rpocAdmin||motivoRPOCAuto(APP.form)){
     APP.form.tipo='RPOC';
     if(!APP.form.numero||APP.form.numero.startsWith('PR')){
       APP.form.numero=nextRPOCNumero();
@@ -2597,11 +2723,6 @@ async function saveDoc(){
     }
   }
 
-  // ── "Válido hasta" obligatorio en cualquier documento que ya no sea borrador ──
-  if(['finalizado','aprobado','enviado','en_revision_adm','en_revision_sgi'].indexOf(APP.form.estado)!==-1 && !APP.form.validoHasta){
-    alert('No se puede guardar: "Válido hasta" es obligatorio en un documento '+((RPOC_ESTADOS[APP.form.estado]||{}).l||APP.form.estado).toLowerCase()+'.\nCompletalo o volvé el documento a borrador.');
-    return;
-  }
   // ── Estado al guardar ──
   var estadoActual=APP.form.estado||'borrador';
   var esAprobadoOEnviado=(estadoActual==='aprobado'||estadoActual==='enviado');
@@ -2638,11 +2759,17 @@ async function saveDoc(){
     }
   }
 
+  // ── "Válido hasta" obligatorio en cualquier documento que ya no sea borrador ──
+  // (se controla después de decidir si es una versión nueva, que arranca en borrador y con "Válido hasta" vacío)
+  if(['finalizado','aprobado','enviado','en_revision_adm','en_revision_sgi'].indexOf(APP.form.estado)!==-1 && !APP.form.validoHasta){
+    alert('No se puede guardar: "Válido hasta" es obligatorio en un documento '+((RPOC_ESTADOS[APP.form.estado]||{}).l||APP.form.estado).toLowerCase()+'.\nCompletalo o volvé el documento a borrador.');
+    return;
+  }
   await asegurarNumeroUnico(APP.form);
   var doc=JSON.parse(JSON.stringify(APP.form));
   (doc.rows||[]).forEach(function(r){
     if(r.precioManual==null){
-      r.precioCongelado=unitPriceNow(r,doc.tarifa||'leo');
+      r.precioCongelado=unitPriceNow(r,doc.tarifa||'leo',ipcPctDe(doc));
     }
   });
   doc.updatedAt=new Date().toISOString();
@@ -2691,6 +2818,7 @@ async function saveDoc(){
   render();
   try{
     await saveDocRemote(doc);
+    registrarTiemposRPOC(doc);   // no bloquea: si falla, solo avisa en consola
   }catch(e){
     console.error('Error al guardar en SharePoint:', e);
     alert('No se pudo guardar en SharePoint. Verificá tu conexión y volvé a intentar. Los cambios quedaron solo en esta sesión.');
@@ -3043,11 +3171,37 @@ function nextRPOCNumero(){
   return 'RPOC '+hoy+'-'+String(max+1).padStart(4,'0');
 }
 
+// En revisión Administración no se pueden agregar, eliminar ni modificar ensayos (para cambiar algo hay que volver a borrador)
+function ensayosBloqueados(){ return !!(APP.form&&!APP.readOnly&&APP.form.estado==='en_revision_adm'); }
+// Motivos que convierten automáticamente un PR en RPOC: bonificación en algún ensayo LEO, bonificación general o tarifa IPC.
+function motivoRPOCAuto(doc){
+  if(!doc) return false;
+  var bonifEns=(doc.rows||[]).some(function(r){return r.eid&&!r.fueraLeo&&Number(r.bonif)>0;});
+  return bonifEns||Number(doc.bonifG)>0||doc.tarifa==='ipc';
+}
+// Cambio de tarifa desde la barra superior. Recalcula los precios de catálogo de la tabla (los manuales y los fuera de LEO no se tocan).
+// Con tarifa IPC el documento pasa a RPOC; si se vuelve a otra tarifa y no queda otro motivo, vuelve a PR.
+function cambiarTarifa(v){
+  var f=APP.form; if(!f||APP.readOnly) return;
+  f.tarifa=v;
+  if(v==='ipc') f.ipcPct=IPC_PCT;   // el documento conserva el % vigente al elegir la tarifa
+  (f.rows||[]).forEach(function(r){
+    if(r.precioManual==null&&!r.fueraLeo&&r.eid){ r.precioCongelado=unitPriceNow(r,v,ipcPctDe(f)); }
+  });
+  revisarRPOCAuto();
+  render();
+  saveDocRemote(APP.form).catch(function(e){console.error('Error al guardar tarifa en SharePoint:',e);alert('No se pudo guardar en SharePoint.');});
+}
+// Revisa si corresponde pasar a RPOC o volver a PR según los motivos actuales (bonificación por ensayo, general, IPC)
+function revisarRPOCAuto(){
+  if(motivoRPOCAuto(APP.form)){ convertirAPROCSiHaceFalta(); } else { revertirAPRSiHaceFalta(); }
+}
 function convertirAPROCSiHaceFalta(){
   if(APP.form.tipo==='RPOC')return;
   var numeroViejo=APP.form.numero;
   APP.form.tipo='RPOC';
   APP.form._autoRPOC=true;
+  APP.form.solicitarRevAdm=true;   // flujo Administración; sin esto el guardado lo devolvía a PR
   if(APP.form.rpocTipo===undefined)APP.form.rpocTipo='tecnica';
   if(!APP.form.rpocMotivos)APP.form.rpocMotivos=[];
   if(APP.form.rpocDescripcion===undefined)APP.form.rpocDescripcion='';
@@ -3057,7 +3211,7 @@ function convertirAPROCSiHaceFalta(){
   if(!/^RPOC /.test(APP.form.numero||'')){
     APP.form.numero=nextRPOCNumero();
   }
-  alert('Este ensayo tiene una bonificación cargada, así que el documento pasó automáticamente a RPOC (antes: '+numeroViejo+').\nNuevo número: '+APP.form.numero);
+  alert('El documento tiene bonificación o tarifa IPC, así que pasó automáticamente a RPOC (antes: '+numeroViejo+').\nNuevo número: '+APP.form.numero);
 }
 function activarRPOCAdmin(){
   var f=APP.form;
@@ -3093,15 +3247,16 @@ function desactivarRPOCAdmin(){
 function revertirAPRSiHaceFalta(){
   if(APP.form.rpocAdmin)return; // RPOC administrativa marcada a mano: no se revierte sola
   if(APP.form.tipo!=='RPOC'||!APP.form._autoRPOC)return;
-  var hayBonifLEO=(APP.form.rows||[]).some(function(r){return r.eid&&!r.fueraLeo&&Number(r.bonif)>0;});
-  if(hayBonifLEO)return;
+  if(motivoRPOCAuto(APP.form))return;
+  if((APP.form.rows||[]).some(function(r){return r.fueraLeo;}))return;
   var numeroViejo=APP.form.numero;
   APP.form.tipo='PR';
   APP.form._autoRPOC=false;
+  APP.form.solicitarRevAdm=false;
   if(!/^PR /.test(APP.form.numero||'')){
     APP.form.numero=nextPRNumero();
   }
-  alert('Ya no queda ningún ensayo LEO con bonificación, así que el documento volvió automáticamente a PR (antes: '+numeroViejo+').\nNuevo número: '+APP.form.numero);
+  alert('Ya no queda bonificación ni tarifa IPC, así que el documento volvió automáticamente a PR (antes: '+numeroViejo+').\nNuevo número: '+APP.form.numero);
 }
 function newRPOC(){
   return {
@@ -3156,6 +3311,7 @@ function toggleObs(k, checked){
 
 
 function openModalFueraLeo(){
+  if(ensayosBloqueados()){alert('En revisión Administración no se pueden agregar, eliminar ni modificar ensayos.\nVolvé el documento a borrador para cambiarlos.');return;}
   var ex=document.getElementById('ens-modal');if(ex)ex.remove();
   var PASO='cls';
   var selCls=null, selMat=null, selGrp=null;
