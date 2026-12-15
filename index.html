@@ -324,7 +324,26 @@ const EST_EDIT_RPOC =['borrador','en_revision_adm','en_revision_sgi','aprobado',
 const EST_EDIT=EST_EDIT_PR; // fallback
 
 let rUid=0;
-const mkRow=()=>({uid:rUid++,eid:"",aitem:"",matriz:"",mat1:"",cant:1,bonif:0,tec:""});
+// El uid identifica la fila en la pantalla (editar cantidad, precio, borrar). Tiene que ser único dentro del documento:
+// el contador arranca en 0 en cada sesión, pero los documentos guardados ya traen filas con uid 0,1,2…, así que se parte siempre del mayor uid existente.
+const mkRow=()=>{
+  var mx=-1;((typeof APP!=='undefined'&&APP.form&&APP.form.rows)||[]).forEach(function(r){var n=Number(r.uid);if(!isNaN(n)&&n>mx)mx=n;});
+  if(rUid<=mx)rUid=mx+1;
+  return {uid:rUid++,eid:"",aitem:"",matriz:"",mat1:"",cant:1,bonif:0,tec:""};
+};
+// Corrige documentos que ya tienen uid repetidos o faltantes (se reasignan solo los repetidos; el primero conserva el suyo).
+function normalizarUids(doc){
+  if(!doc||!doc.rows) return 0;
+  var vistos={},mx=-1,arreglados=0;
+  doc.rows.forEach(function(r){var n=Number(r.uid);if(!isNaN(n)&&n>mx)mx=n;});
+  doc.rows.forEach(function(r){
+    var n=Number(r.uid);
+    if(r.uid==null||r.uid===''||isNaN(n)||vistos[n]){ mx++; r.uid=mx; arreglados++; n=mx; }
+    vistos[n]=true;
+  });
+  if(rUid<=mx) rUid=mx+1;
+  return arreglados;
+}
 
 function nextPRNumero(){
   var hoy=hoyLocal();
@@ -464,6 +483,7 @@ function openEdit(id,soloLectura){var d=APP.docs.find(function(x){return x.id===
   // Hidratar campos faltantes para compatibilidad con docs guardados anteriormente
   var doc=JSON.parse(JSON.stringify(d));
   if(!doc.rows||doc.rows.length===0)doc.rows=[];
+  normalizarUids(doc);
   if(!doc.obsSeleccionadas)doc.obsSeleccionadas=[];
   if(!doc.sigLog)doc.sigLog=[];
   if(!doc.bonifG)doc.bonifG=0;
