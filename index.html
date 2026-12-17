@@ -2789,6 +2789,9 @@ async function saveDoc(){
   }
   await asegurarNumeroUnico(APP.form);
   var doc=JSON.parse(JSON.stringify(APP.form));
+  // El documento vigente nunca es "histórico": los importados traen historico:true y la nueva versión lo heredaba,
+  // con lo que quedaba escondida dentro de otro documento con el mismo número.
+  if(!/_h\d+$/.test(String(doc.id))) delete doc.historico;
   (doc.rows||[]).forEach(function(r){
     if(r.precioManual==null){
       r.precioCongelado=unitPriceNow(r,doc.tarifa||'leo',ipcPctDe(doc));
