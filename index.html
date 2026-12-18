@@ -668,6 +668,10 @@ function renderModalEnsayo(q){
   ];
   var yaIds=MODAL_SEL.map(function(s){return s.eid;});
   var grupos=subgrupos.map(function(g){return{label:g.label,items:ensFiltrados.filter(function(e){return g.fn(e);}).slice().sort(function(a,b){return a.n.localeCompare(b.n,'es');})};}).filter(function(g){return g.items.length>0;});
+  // Ensayos de una pestaña (configurable) que no caen en ningún subgrupo fijo: se muestran igual, bajo el nombre de la pestaña
+  var _cubiertos={};grupos.forEach(function(g){g.items.forEach(function(e){_cubiertos[e.id]=1;});});
+  var _sobran=ensFiltrados.filter(function(e){return !_cubiertos[e.id];}).slice().sort(function(a,b){return a.n.localeCompare(b.n,'es');});
+  if(_sobran.length){grupos.push({label:MODAL_TAB||'Otros',items:_sobran});}
   var listHtml=grupos.length===0?'<div class="modal-none">Sin resultados</div>':grupos.map(function(g){return'<div class="modal-group">'+g.label+'</div>'+g.items.map(function(en){var yaEsta=yaIds.indexOf(en.id)!==-1;return'<div class="modal-mat-item'+(yaEsta?' modal-ya-sel':'')+'" data-eid="'+en.id+'"><span class="modal-item-txt">'+en.n+(en.esDefault?'<span class="modal-ya-badge" style="background:#fef9c3;color:#854d0e;border-color:#fde047;"> \u2605 predeterminada</span>':'')+(yaEsta?'<span class="modal-ya-badge"> \u2713 seleccionado \u2014 clic para quitar</span>':'')+'<br><span class="modal-item-sub" style="color:#4b5563;">'+en.t+'</span>'+(en.a?'<br><span class="modal-item-sub" style="color:#9ca3af;font-style:italic;">'+en.a+'</span>':'')+'<br><span class="modal-item-sub">$ '+fmt(en.p)+'</span></span>'+(yaEsta?'':'<span class="modal-mat-arrow">\u203a</span>')+'</div>';}).join('');}).join('');
   var tabsHtml=tabsDisp.map(function(t){var cnt=ens.filter(function(e){return t.fn(e);}).length;var active=t.label===MODAL_TAB;return'<button class="modal-tab'+(active?' modal-tab-active':'')+'" data-tab="'+t.label+'">'+t.label+'<span class="modal-tab-cnt">'+cnt+'</span></button>';}).join('');
   var sel=MODAL_SEL.length;
@@ -1000,7 +1004,7 @@ const BASE = `/sites/${SITE_ID}/drive/items/${ITEM_ID}/workbook`;
 
 // --- Lectura inicial (reemplaza loadStorage) ---
 async function loadStorage(){
-  const [pres, resp, log, fueraLeo, config, catalogoLeo, eventosGm, matrizEnsayos, categoriasMatriz, observaciones, motivosRpoc, tablaIpc] = await Promise.all([
+  const [pres, resp, log, fueraLeo, config, catalogoLeo, eventosGm, matrizEnsayos, categoriasMatriz, observaciones, motivosRpoc, tablaIpc, tablaPest] = await Promise.all([
     graphFetch(`${BASE}/tables('TablaPresupuestos')/rows`),
     graphFetch(`${BASE}/tables('TablaResponsables')/rows`),
     graphFetch(`${BASE}/tables('TablaLogFirmas')/rows`),
@@ -1012,8 +1016,30 @@ async function loadStorage(){
     graphFetch(`${BASE}/tables('TablaCategoriasMatriz')/rows`),
     graphFetch(`${BASE}/tables('TablaObservaciones')/rows`),
     graphFetch(`${BASE}/tables('TablaMotivosRPOC')/rows`),
-    graphFetch(`${BASE}/tables('TablaIPC')/rows`).catch(function(e){ console.warn('No se pudo leer TablaIPC (¿falta crear la hoja/tabla?):', e); return {value:[]}; })
+    graphFetch(`${BASE}/tables('TablaIPC')/rows`).catch(function(e){ console.warn('No se pudo leer TablaIPC (¿falta crear la hoja/tabla?):', e); return {value:[]}; }),
+    graphFetch(`${BASE}/tables('TablaPestanasEnsayos')/rows`).catch(function(e){ console.warn('TablaPestanasEnsayos no disponible, se usan las pestañas por defecto:', e); return {value:[]}; })
   ]);
+
+  // TablaPestanasEnsayos: columnas Orden, Pestana, IdDesde, IdHasta, IdsIncluir, IdsExcluir, Visible (SI/NO).
+  // Define las pestañas del selector de ensayos. Si la tabla no existe o está vacía, se usan las de AREA_TABS (por defecto).
+  (function(){
+    const lista=_ids=>String(_ids==null?'':_ids).split(/[,;\s]+/).map(Number).filter(n=>!isNaN(n)&&n>0);
+    const filas=(tablaPest.value||[]).map(r=>r.values[0]).filter(v=>v&&String(v[1]||'').trim());
+    const tabs=filas.map(v=>({
+      orden:(v[0]===''||v[0]==null||isNaN(Number(v[0])))?9999:Number(v[0]),
+      label:String(v[1]).trim(),
+      desde:Number(v[2]), hasta:Number(v[3]),
+      inc:lista(v[4]), exc:lista(v[5]),
+      visible:!/^(no|n|0|false|falso)$/i.test(String(v[6]==null?'':v[6]).trim())
+    })).filter(t=>t.visible).sort((x,y)=>x.orden-y.orden);
+    if(tabs.length){
+      AREA_TABS=tabs.map(t=>({label:t.label,fn:function(e){
+        if(t.exc.indexOf(e.id)!==-1) return false;
+        if(t.inc.indexOf(e.id)!==-1) return true;
+        return !isNaN(t.desde)&&!isNaN(t.hasta)&&e.id>=t.desde&&e.id<=t.hasta;
+      }}));
+    }
+  })();
 
   // TablaIPC: columnas Periodo (mes), Porcentaje — se usa el IPC del mes en curso; si ese mes no está cargado, el del último mes anterior.
   // Periodo puede ser una fecha de Excel (ej. 01/12/2026 con formato mmm-yyyy), "2026-12", "12/2026" o "Dic-2026". Porcentaje: 2,5 = 2,5%.
@@ -2802,6 +2828,7 @@ async function saveDoc(){
   if(!doc.creadoPor){ doc.creadoPor=usuarioAhora; doc.creadoTs=new Date().toISOString(); }
   doc.modificadoPor=usuarioAhora;
   doc.modificadoTs=new Date().toISOString();
+  var viejoHistorico=null;   // copia de la versión anterior, se guarda también en SharePoint
   if(APP.editId){
     var existing=APP.docs.find(function(d){return d.id===APP.editId;});
     var esNuevaVersion=existing&&(existing.estado==='aprobado'||existing.estado==='enviado');
@@ -2822,7 +2849,7 @@ async function saveDoc(){
     }
     if(esNuevaVersion){
       // Conservar versión vieja como histórico (al final, en gris)
-      var viejoHistorico=JSON.parse(JSON.stringify(existing));
+      viejoHistorico=JSON.parse(JSON.stringify(existing));
       viejoHistorico.historico=true;
       viejoHistorico.id=existing.id+'_h'+Date.now();
       // Reemplazar el original con la nueva versión
@@ -2842,6 +2869,8 @@ async function saveDoc(){
   APP.ui.savedFlash=true;
   render();
   try{
+    // Primero la versión anterior (fila propia con id *_h<fecha>), así nunca se pierde si falla el guardado de la nueva
+    if(viejoHistorico) await saveDocRemote(viejoHistorico);
     await saveDocRemote(doc);
     registrarTiemposRPOC(doc);   // no bloquea: si falla, solo avisa en consola
   }catch(e){
